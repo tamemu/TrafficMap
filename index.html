@@ -71,6 +71,63 @@
     background: #1a73e8; border: 3px solid #fff;
     box-shadow: 0 0 0 2px rgba(26,115,232,.5), 0 1px 5px rgba(0,0,0,.4);
   }
+
+  /* --- 道案内 --- */
+  .searchbar {
+    position: absolute; top: calc(64px + env(safe-area-inset-top)); left: 8px; right: 8px;
+    z-index: 1001; display: flex; gap: 6px;
+  }
+  .searchbar input {
+    flex: 1; min-width: 0; font: inherit; font-size: 16px; padding: 10px 14px;
+    border: 1px solid rgba(0,0,0,.15); border-radius: 999px; background: #fff; color: #111;
+    box-shadow: 0 2px 8px rgba(0,0,0,.25); outline: none;
+  }
+  .searchbar button {
+    flex: none; font: inherit; font-size: 14px; padding: 10px 14px; border-radius: 999px;
+    border: 1px solid rgba(0,0,0,.15); background: #fff; color: #333; cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0,0,0,.25);
+  }
+  #candidates {
+    position: absolute; top: calc(112px + env(safe-area-inset-top)); left: 8px; right: 8px;
+    z-index: 1002; background: #fff; color: #111; border-radius: 14px; overflow: hidden;
+    box-shadow: 0 4px 16px rgba(0,0,0,.3); display: none;
+  }
+  #candidates button {
+    display: block; width: 100%; text-align: left; font: inherit; background: none;
+    border: 0; border-bottom: 1px solid #eee; padding: 11px 14px; cursor: pointer;
+  }
+  #candidates button:last-child { border-bottom: 0; }
+  #candidates .cand-name { font-weight: 700; font-size: 15px; }
+  #candidates .cand-addr { font-size: 12px; color: #666; margin-top: 2px; }
+  #routePanel {
+    position: absolute; left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom));
+    z-index: 1001; background: rgba(20,24,32,.92); color: #fff; border-radius: 16px;
+    padding: 12px 14px; backdrop-filter: blur(6px); display: none;
+    box-shadow: 0 4px 16px rgba(0,0,0,.35);
+  }
+  #routePanel .eta-row { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  #routePanel .eta { font-size: 34px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  #routePanel .eta-label { font-size: 13px; opacity: .85; }
+  #routePanel .sub { font-size: 14px; margin-top: 2px; }
+  #routePanel .delay { color: #ffb3b3; font-weight: 700; }
+  #routePanel .next {
+    margin-top: 9px; background: rgba(255,255,255,.1); border-radius: 12px;
+    padding: 9px 12px; font-size: 16px; font-weight: 700; line-height: 1.4;
+  }
+  #routePanel .alts { display: flex; gap: 6px; margin-top: 9px; flex-wrap: wrap; }
+  #routePanel .alts button, #routePanel .actions button {
+    font: inherit; font-size: 13px; padding: 7px 12px; border-radius: 999px; cursor: pointer;
+    border: 1px solid rgba(255,255,255,.35); background: rgba(255,255,255,.1); color: #fff;
+  }
+  #routePanel .alts button.sel { background: #1a73e8; border-color: #1a73e8; font-weight: 700; }
+  #routePanel .actions { display: flex; gap: 6px; margin-top: 9px; flex-wrap: wrap; align-items: center; }
+  #routePanel .note { font-size: 11px; opacity: .7; }
+  #instList { display: none; max-height: 34vh; overflow-y: auto; margin-top: 9px; font-size: 14px; }
+  #instList div { padding: 7px 4px; border-bottom: 1px solid rgba(255,255,255,.14); line-height: 1.4; }
+  #instList .dist { opacity: .7; font-size: 12px; margin-right: 8px; font-variant-numeric: tabular-nums; }
+  body.routing .legend, body.routing .status { display: none; }
+  body.routing #followBtn { bottom: calc(210px + env(safe-area-inset-bottom)); }
+  .dest-pin { font-size: 30px; line-height: 1; text-shadow: 0 1px 4px rgba(0,0,0,.5); }
 </style>
 </head>
 <body>
@@ -107,6 +164,27 @@
   <div id="posStatus">現在地を取得中…</div>
   <div id="updateStatus">最終更新: —</div>
   <div class="warn" id="tileWarn"></div>
+</div>
+
+
+<div class="searchbar">
+  <input id="destSearch" type="search" placeholder="目的地を検索（長押しでも設定）" autocomplete="off" enterkeyhint="search">
+  <button id="destClear" title="目的地を消す" style="display:none">✕</button>
+</div>
+<div id="candidates"></div>
+
+<div id="routePanel">
+  <div class="eta-row"><span class="eta" id="etaVal">--:--</span><span class="eta-label">到着予想</span>
+    <span class="sub" id="routeSub"></span></div>
+  <div class="next" id="nextInst">経路を計算中…</div>
+  <div class="alts" id="altRoutes"></div>
+  <div class="actions">
+    <button id="recalcBtn">再計算</button>
+    <button id="instToggle">案内一覧</button>
+    <button id="routeClear">経路を消す</button>
+    <span class="note">運転中は操作・注視しないでください。案内は参考です。</span>
+  </div>
+  <div id="instList"></div>
 </div>
 
 <button id="followBtn" title="現在地に追従">◎</button>
@@ -271,12 +349,306 @@ if ('geolocation' in navigator) {
     }
     posStatus.textContent = '現在地を表示中';
     speedVal.textContent = (speed == null || isNaN(speed)) ? '--' : Math.round(speed * 3.6);
+    onPositionUpdated();
   }, err => {
     posStatus.textContent = '現在地を取得できません（東京を表示中）';
     speedVal.textContent = '--';
   }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 });
 } else {
   posStatus.textContent = 'この端末は位置情報に対応していません（東京を表示中）';
+}
+
+// --- 道案内（目的地検索・経路・到着予想） ---
+// 消費抑制: 検索はデバウンス+2文字以上、経路再計算は2分ごと/逸脱時/手動のみ
+const ROUTE_RECALC_MS = 2 * 60000;
+let destination = null;      // {lat, lon, name}
+let routes = [];             // TomTom routes[]
+let selectedRoute = 0;
+let routeLines = [], destMarker = null;
+let lastRouteCalcAt = 0, routeBusy = false, routeFitted = false;
+
+function fmtDurationSec(sec) {
+  if (sec == null || isNaN(sec)) return '—';
+  const m = Math.round(sec / 60);
+  if (m < 60) return m + '分';
+  return Math.floor(m / 60) + '時間' + (m % 60 ? (m % 60) + '分' : '');
+}
+function fmtDistanceM(m) {
+  if (m == null || isNaN(m)) return '—';
+  return m < 1000 ? Math.round(m / 10) * 10 + 'm' : (m / 1000).toFixed(1) + 'km';
+}
+// 経路サマリーから表示用データを作る（到着予想は現在時刻+所要時間で計算し直す）
+function routeSummaryView(route, nowMs) {
+  const sum = (route && route.summary) || {};
+  const travel = sum.travelTimeInSeconds;
+  let delay = sum.trafficDelayInSeconds;
+  if (delay == null && travel != null && sum.noTrafficTravelTimeInSeconds != null) {
+    delay = Math.max(0, travel - sum.noTrafficTravelTimeInSeconds);
+  }
+  return {
+    lengthM: sum.lengthInMeters,
+    travelSec: travel,
+    delaySec: delay,
+    etaMs: (travel == null) ? null : nowMs + travel * 1000
+  };
+}
+function routePoints(route) {
+  const pts = [];
+  ((route && route.legs) || []).forEach(leg => {
+    (leg.points || []).forEach(pt => pts.push([pt.latitude, pt.longitude]));
+  });
+  return pts;
+}
+function routeInstructions(route) {
+  return ((route && route.guidance && route.guidance.instructions) || [])
+    .filter(i => i && i.message);
+}
+// 進行距離(m)から次の指示を選ぶ
+function nextInstruction(instructions, progressM) {
+  for (const inst of instructions) {
+    const off = inst.routeOffsetInMeters;
+    if (off == null || off > progressM + 20) {
+      return { message: inst.message, inM: (off == null) ? null : Math.max(0, off - progressM) };
+    }
+  }
+  return instructions.length ? { message: 'まもなく目的地です', inM: null } : null;
+}
+// 現在地から経路ポリラインまでの概算距離と進行距離(m)
+function routeProgress(route, pos) {
+  const pts = routePoints(route);
+  if (!pts.length || !pos) return { offM: null, progressM: 0 };
+  const kx = 111320 * Math.cos(pos[0] * Math.PI / 180), ky = 110540;
+  let best = Infinity, bestProgress = 0, acc = 0;
+  for (let i = 0; i < pts.length; i++) {
+    if (i > 0) {
+      const dx = (pts[i][1] - pts[i-1][1]) * kx, dy = (pts[i][0] - pts[i-1][0]) * ky;
+      acc += Math.hypot(dx, dy);
+    }
+    const dx = (pts[i][1] - pos[1]) * kx, dy = (pts[i][0] - pos[0]) * ky;
+    const d = Math.hypot(dx, dy);
+    if (d < best) { best = d; bestProgress = acc; }
+  }
+  return { offM: best, progressM: bestProgress };
+}
+
+const destSearchEl = document.getElementById('destSearch');
+const destClearEl = document.getElementById('destClear');
+const candidatesEl = document.getElementById('candidates');
+const routePanelEl = document.getElementById('routePanel');
+let searchTimer = null, searchAbort = null;
+
+function hideCandidates() { candidatesEl.style.display = 'none'; candidatesEl.innerHTML = ''; }
+destSearchEl.addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  const q = destSearchEl.value.trim();
+  if (q.length < 2) { hideCandidates(); return; }
+  searchTimer = setTimeout(() => searchPlaces(q), 600);
+});
+destSearchEl.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { clearTimeout(searchTimer); const q = destSearchEl.value.trim(); if (q.length >= 2) searchPlaces(q); }
+});
+async function searchPlaces(q) {
+  if (searchAbort) searchAbort.abort();
+  searchAbort = ('AbortController' in window) ? new AbortController() : null;
+  let url = 'https://api.tomtom.com/search/2/search/' + encodeURIComponent(q) + '.json' +
+    '?key=' + TOMTOM_API_KEY + '&countrySet=JP&language=ja-JP&limit=5';
+  if (lastPos) url += '&lat=' + lastPos[0] + '&lon=' + lastPos[1];
+  try {
+    const res = await fetch(url, searchAbort ? { signal: searchAbort.signal } : undefined);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    showCandidates(data.results || []);
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;
+    showRouteMessage('目的地検索に失敗しました（' + e.message + '）。TomTomキーでSearch製品が有効か確認してください。');
+  }
+}
+function showCandidates(results) {
+  candidatesEl.innerHTML = '';
+  if (!results.length) {
+    const d = document.createElement('div');
+    d.style.cssText = 'padding:11px 14px;font-size:14px;color:#666';
+    d.textContent = '候補が見つかりませんでした';
+    candidatesEl.appendChild(d);
+  }
+  results.forEach(r => {
+    if (!r.position) return;
+    const name = (r.poi && r.poi.name) || (r.address && r.address.freeformAddress) || '目的地';
+    const addr = (r.address && r.address.freeformAddress) || '';
+    const btn = document.createElement('button');
+    const n = document.createElement('div'); n.className = 'cand-name'; n.textContent = name;
+    btn.appendChild(n);
+    if (addr && addr !== name) {
+      const a = document.createElement('div'); a.className = 'cand-addr'; a.textContent = addr;
+      btn.appendChild(a);
+    }
+    btn.addEventListener('click', () => {
+      hideCandidates();
+      destSearchEl.value = name;
+      setDestination(r.position.lat, r.position.lon, name);
+    });
+    candidatesEl.appendChild(btn);
+  });
+  candidatesEl.style.display = 'block';
+}
+map.on('click', hideCandidates);
+// 地図の長押し（右クリック）でも目的地を設定
+map.on('contextmenu', e => {
+  hideCandidates();
+  destSearchEl.value = '';
+  setDestination(e.latlng.lat, e.latlng.lng, '地図で指定した場所');
+});
+
+function setDestination(lat, lon, name) {
+  destination = { lat, lon, name };
+  destClearEl.style.display = '';
+  if (destMarker) map.removeLayer(destMarker);
+  destMarker = L.marker([lat, lon], {
+    icon: L.divIcon({ className: '', html: '<div class="dest-pin">📍</div>', iconSize: [30, 30], iconAnchor: [15, 28] }),
+    zIndexOffset: 900
+  }).addTo(map);
+  routeFitted = false;
+  calculateRoute();
+}
+function clearDestination() {
+  destination = null; routes = []; selectedRoute = 0;
+  routeLines.forEach(l => map.removeLayer(l)); routeLines = [];
+  if (destMarker) { map.removeLayer(destMarker); destMarker = null; }
+  destSearchEl.value = ''; destClearEl.style.display = 'none';
+  routePanelEl.style.display = 'none';
+  document.body.classList.remove('routing');
+  hideCandidates();
+}
+destClearEl.addEventListener('click', clearDestination);
+document.getElementById('routeClear').addEventListener('click', clearDestination);
+document.getElementById('recalcBtn').addEventListener('click', () => calculateRoute());
+document.getElementById('instToggle').addEventListener('click', () => {
+  const el = document.getElementById('instList');
+  el.style.display = (el.style.display === 'block') ? 'none' : 'block';
+});
+
+function showRouteMessage(msg) {
+  routePanelEl.style.display = 'block';
+  document.body.classList.add('routing');
+  document.getElementById('etaVal').textContent = '--:--';
+  document.getElementById('routeSub').textContent = '';
+  document.getElementById('nextInst').textContent = msg;
+  document.getElementById('altRoutes').innerHTML = '';
+}
+async function calculateRoute() {
+  if (!destination || routeBusy) return;
+  if (!lastPos) { showRouteMessage('現在地が取得できたら経路を計算します…'); return; }
+  routeBusy = true;
+  showRouteMessage('交通状況を読み込んで経路を計算中…');
+  const loc = lastPos[0] + ',' + lastPos[1] + ':' + destination.lat + ',' + destination.lon;
+  const url = 'https://api.tomtom.com/routing/1/calculateRoute/' + loc + '/json' +
+    '?key=' + TOMTOM_API_KEY + '&traffic=true&travelMode=car&routeType=fastest' +
+    '&instructionsType=text&language=ja-JP&computeTravelTimeFor=all&maxAlternatives=2';
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (!data.routes || !data.routes.length) throw new Error('経路が見つかりませんでした');
+    routes = data.routes;
+    selectedRoute = Math.min(selectedRoute, routes.length - 1);
+    lastRouteCalcAt = Date.now();
+    drawRoutes();
+    updateRoutePanel();
+  } catch (e) {
+    const hint = /403|401/.test(e.message)
+      ? 'TomTomキーでRouting製品が有効か確認してください。' : '通信環境を確認して再計算してください。';
+    showRouteMessage('経路を計算できませんでした（' + e.message + '）。' + hint);
+  } finally { routeBusy = false; }
+}
+function drawRoutes() {
+  routeLines.forEach(l => map.removeLayer(l)); routeLines = [];
+  routes.forEach((route, i) => {
+    const pts = routePoints(route);
+    if (!pts.length) return;
+    const sel = i === selectedRoute;
+    const line = L.polyline(pts, {
+      color: sel ? '#1a73e8' : '#8a8f98', weight: sel ? 7 : 5,
+      opacity: sel ? 0.9 : 0.55, zIndex: 500
+    }).addTo(map);
+    line.on('click', () => { selectedRoute = i; drawRoutes(); updateRoutePanel(); });
+    routeLines.push(line);
+  });
+  if (!routeFitted && routeLines.length) {
+    const sel = routeLines[Math.min(selectedRoute, routeLines.length - 1)];
+    map.fitBounds(sel.getBounds().pad(0.12));
+    setFollow(false);
+    routeFitted = true;
+  }
+}
+function updateRoutePanel() {
+  if (!routes.length) return;
+  const route = routes[selectedRoute];
+  const view = routeSummaryView(route, Date.now());
+  routePanelEl.style.display = 'block';
+  document.body.classList.add('routing');
+  document.getElementById('etaVal').textContent = view.etaMs
+    ? new Date(view.etaMs).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }) : '--:--';
+  const sub = document.getElementById('routeSub');
+  sub.innerHTML = '';
+  const main = document.createElement('span');
+  main.textContent = 'あと ' + fmtDurationSec(view.travelSec) + ' ・ ' + fmtDistanceM(view.lengthM) +
+    (destination ? ' ・ ' + destination.name : '');
+  sub.appendChild(main);
+  if (view.delaySec >= 60) {
+    const d = document.createElement('span');
+    d.className = 'delay';
+    d.textContent = '（渋滞で +' + fmtDurationSec(view.delaySec) + '）';
+    sub.appendChild(d);
+  }
+  updateNextInstruction();
+  // 代替ルート比較
+  const alts = document.getElementById('altRoutes');
+  alts.innerHTML = '';
+  if (routes.length > 1) {
+    routes.forEach((r, i) => {
+      const v = routeSummaryView(r, Date.now());
+      const b = document.createElement('button');
+      b.textContent = (i === 0 ? '最速 ' : '代替' + i + ' ') + fmtDurationSec(v.travelSec) +
+        ' ・ ' + fmtDistanceM(v.lengthM);
+      b.className = i === selectedRoute ? 'sel' : '';
+      b.addEventListener('click', () => { selectedRoute = i; drawRoutes(); updateRoutePanel(); });
+      alts.appendChild(b);
+    });
+  }
+  // 案内一覧
+  const list = document.getElementById('instList');
+  list.innerHTML = '';
+  routeInstructions(route).forEach(inst => {
+    const row = document.createElement('div');
+    const dist = document.createElement('span');
+    dist.className = 'dist';
+    dist.textContent = fmtDistanceM(inst.routeOffsetInMeters);
+    row.appendChild(dist);
+    row.appendChild(document.createTextNode(inst.message));
+    list.appendChild(row);
+  });
+}
+function updateNextInstruction() {
+  if (!routes.length) return;
+  const route = routes[selectedRoute];
+  const prog = routeProgress(route, lastPos);
+  const next = nextInstruction(routeInstructions(route), prog.progressM);
+  const el = document.getElementById('nextInst');
+  if (!next) { el.textContent = '案内はありません'; return; }
+  el.textContent = (next.inM != null && next.inM > 30 ? fmtDistanceM(next.inM) + '先: ' : '') + next.message;
+}
+// 走行中: 残り表示の更新と、2分ごと/経路逸脱時のみの再計算（常時再計算しない）
+function onPositionUpdated() {
+  if (!destination) return;
+  if (!routes.length) { calculateRoute(); return; }
+  updateNextInstruction();
+  if (document.hidden || routeBusy) return;
+  const since = Date.now() - lastRouteCalcAt;
+  if (since >= ROUTE_RECALC_MS) { calculateRoute(); return; }
+  if (since >= 60000) {
+    const prog = routeProgress(routes[selectedRoute], lastPos);
+    if (prog.offM != null && prog.offM > 150) calculateRoute(); // 経路から外れたら再計算
+  }
 }
 </script>
 </body>
