@@ -25,6 +25,16 @@
   }
   .toggle input { accent-color: #2ecc71; margin: 0; }
   .toggle.off { opacity: .45; }
+  .interval {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 13px;
+    background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.25);
+    border-radius: 999px; padding: 3px 6px 3px 11px; user-select: none;
+  }
+  .interval select {
+    font: inherit; color: #fff; background: rgba(255,255,255,.14);
+    border: 0; border-radius: 999px; padding: 2px 4px; cursor: pointer;
+  }
+  .interval select option { color: #111; }
   .spacer { flex: 1; }
   .speed { text-align: right; line-height: 1.05; }
   .speed b { font-size: 22px; font-variant-numeric: tabular-nums; }
@@ -70,6 +80,15 @@
   <span class="title">🚗 TrafficMap</span>
   <label class="toggle" id="flowToggleWrap"><input type="checkbox" id="flowToggle" checked>流れ</label>
   <label class="toggle" id="incToggleWrap"><input type="checkbox" id="incToggle" checked>事故・工事</label>
+  <label class="interval">流れ更新
+    <select id="flowInterval" aria-label="流れの更新間隔">
+      <option value="1">1分</option>
+      <option value="2">2分</option>
+      <option value="3">3分</option>
+      <option value="4">4分</option>
+      <option value="5" selected>5分</option>
+    </select>
+  </label>
   <span class="spacer"></span>
   <div class="speed"><b id="speedVal">--</b> <span>km/h</span></div>
 </div>
@@ -81,6 +100,7 @@
   <div class="row"><span class="chip red"></span>渋滞</div>
   <div class="row"><span class="chip darkred"></span>大渋滞</div>
   <div class="note">⚠ 事故・工事アイコン</div>
+  <div class="note" id="zoomNote" style="display:none">拡大すると交通情報を表示します</div>
 </div>
 
 <div class="status">
@@ -94,31 +114,55 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 'use strict';
-// 静的サイトのためキーは直書き。TomTom側でリファラ制限（tamemu.github.io）を推奨（README参照）。
+// 静的サイトのためキーは直書き。TomTom側でドメイン ホワイトリスト（tamemu.github.io）登録済み（README参照）。
 const TOMTOM_API_KEY = "95nUvWfM7ARBG60JdI3I37jG8N9yU9M4";
 const FALLBACK_POS = [35.6812, 139.7671]; // 東京駅
-const REFRESH_MS = 120000; // 2分ごとに交通タイルを再読込
+// API消費を抑えるため更新間隔を分ける（流れは1〜5分で選択可・既定5分 / 事故・工事10分）
+const FLOW_INTERVAL_KEY = 'trafficmap.flowRefreshMinutes';
+function loadFlowIntervalMin() {
+  try {
+    const v = parseInt(localStorage.getItem(FLOW_INTERVAL_KEY), 10);
+    return (v >= 1 && v <= 5) ? v : 5;
+  } catch (e) { return 5; }
+}
+let flowIntervalMin = loadFlowIntervalMin();
+const INCIDENTS_REFRESH_MS = 10 * 60000;
+function refreshMs(kind) {
+  return kind === 'flow' ? flowIntervalMin * 60000 : INCIDENTS_REFRESH_MS;
+}
+const TRAFFIC_MIN_ZOOM = 10; // これ未満では交通タイルを取得・表示しない
 
 const map = L.map('map', { zoomControl: false }).setView(FALLBACK_POS, 14);
 L.control.zoom({ position: 'bottomleft' }).addTo(map);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  attribution: '© OpenStreetMap contributors', maxZoom: 19
+  attribution: '© OpenStreetMap contributors', maxZoom: 19,
+  updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 1
 }).addTo(map);
 
 // --- 交通タイル（Orbis系: 日本のデータが返る） ---
-function trafficUrl(kind, bust) {
+// キャッシュバスターは分単位に丸める（同じ分内の再読込はブラウザキャッシュを使い、
+// 更新間隔を跨いだ再読込では必ず新しいタイルになる）
+function trafficUrl(kind) {
+  const bust = Math.floor(Date.now() / 60000);
   return 'https://api.tomtom.com/maps/orbis/traffic/tile/' + kind +
     '/{z}/{x}/{y}.png?apiVersion=1&style=light&key=' + TOMTOM_API_KEY + '&_=' + bust;
 }
 let flowLayer = null, incLayer = null;
 const tileErrors = { flow: 0, incidents: 0 };
+const lastUpdated = { flow: 0, incidents: 0 };
+const toggleId = { flow: 'flowToggle', incidents: 'incToggle' };
 
 function makeLayer(kind) {
-  const layer = L.tileLayer(trafficUrl(kind, Date.now()), {
-    opacity: kind === 'flow' ? 0.9 : 1.0, maxZoom: 19, zIndex: kind === 'flow' ? 10 : 11
+  const layer = L.tileLayer(trafficUrl(kind), {
+    opacity: kind === 'flow' ? 0.9 : 1.0, zIndex: kind === 'flow' ? 10 : 11,
+    // API消費対策: 移動・ズームが止まってから取得し、画面外の先読みは最小限に。
+    // z17超は既存タイルを引き伸ばし、z10未満では取得しない
+    updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 1,
+    maxZoom: 19, maxNativeZoom: 17, minZoom: TRAFFIC_MIN_ZOOM
   });
   layer.on('tileerror', () => { tileErrors[kind]++; updateTileWarn(); });
   layer.on('tileload', () => { if (tileErrors[kind] > 0) { tileErrors[kind] = 0; updateTileWarn(); } });
+  lastUpdated[kind] = Date.now();
   return layer;
 }
 function updateTileWarn() {
@@ -133,29 +177,65 @@ function updateTileWarn() {
     warn.style.display = 'none';
   }
 }
-function refreshTraffic() {
-  const bust = Date.now();
-  if (flowLayer) flowLayer.setUrl(trafficUrl('flow', bust));
-  if (incLayer) incLayer.setUrl(trafficUrl('incidents', bust));
+function fmtTime(ts) {
+  return ts ? new Date(ts).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }) : '—';
+}
+function updateStatusText() {
   document.getElementById('updateStatus').textContent =
-    '最終更新: ' + new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    '更新 流れ ' + fmtTime(lastUpdated.flow) + '（' + flowIntervalMin + '分ごと）' +
+    ' / 事故・工事 ' + fmtTime(lastUpdated.incidents);
+}
+function refreshKind(kind, force) {
+  if (document.hidden) return; // 裏タブでは取得しない
+  if (!document.getElementById(toggleId[kind]).checked) return; // OFFのレイヤは更新しない
+  const layer = kind === 'flow' ? flowLayer : incLayer;
+  if (!layer) return;
+  if (!force && Date.now() - lastUpdated[kind] < refreshMs(kind)) return;
+  layer.setUrl(trafficUrl(kind));
+  lastUpdated[kind] = Date.now();
+  updateStatusText();
 }
 flowLayer = makeLayer('flow').addTo(map);
 incLayer = makeLayer('incidents').addTo(map);
-refreshTraffic();
-setInterval(refreshTraffic, REFRESH_MS);
+updateStatusText();
+// 流れの更新間隔セレクト（選択は端末に保存し、次回も維持）
+const flowIntervalSel = document.getElementById('flowInterval');
+flowIntervalSel.value = String(flowIntervalMin);
+flowIntervalSel.addEventListener('change', () => {
+  const v = parseInt(flowIntervalSel.value, 10);
+  flowIntervalMin = (v >= 1 && v <= 5) ? v : 5;
+  flowIntervalSel.value = String(flowIntervalMin);
+  try { localStorage.setItem(FLOW_INTERVAL_KEY, String(flowIntervalMin)); } catch (e) {}
+  updateStatusText();
+  // 間隔を短くして既に期限切れなら即更新（OFF・裏タブ時は refreshKind 内で除外）
+  refreshKind('flow');
+});
+// 5秒ごとに期限が来たレイヤだけ更新（裏タブ・OFFは refreshKind 内で除外。
+// チェック自体はAPIを消費しないので、1分間隔でも待ちが伸びないよう細かく見る）
+setInterval(() => { refreshKind('flow'); refreshKind('incidents'); }, 5000);
+// タブに戻ったら即1回更新
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { refreshKind('flow', true); refreshKind('incidents', true); }
+});
+// 低ズームで交通情報が消える旨を表示
+const zoomNote = document.getElementById('zoomNote');
+function updateZoomNote() {
+  zoomNote.style.display = map.getZoom() < TRAFFIC_MIN_ZOOM ? 'block' : 'none';
+}
+map.on('zoomend', updateZoomNote);
+updateZoomNote();
 
 // --- レイヤ切替 ---
-function bindToggle(id, wrapId, layer) {
+function bindToggle(id, wrapId, layer, kind) {
   const el = document.getElementById(id), wrap = document.getElementById(wrapId);
   el.addEventListener('change', () => {
-    if (el.checked) layer.addTo(map); else map.removeLayer(layer);
+    if (el.checked) { layer.addTo(map); refreshKind(kind); } else map.removeLayer(layer);
     wrap.classList.toggle('off', !el.checked);
     updateTileWarn();
   });
 }
-bindToggle('flowToggle', 'flowToggleWrap', flowLayer);
-bindToggle('incToggle', 'incToggleWrap', incLayer);
+bindToggle('flowToggle', 'flowToggleWrap', flowLayer, 'flow');
+bindToggle('incToggle', 'incToggleWrap', incLayer, 'incidents');
 
 // --- 現在地・追従・速度 ---
 let follow = true;
